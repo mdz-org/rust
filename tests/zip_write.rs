@@ -3,11 +3,7 @@
 use mdz::zip::write::{build, method_for, Method, ZipEntry};
 
 fn entry<'a>(name: &'a str, data: &'a [u8], method: Method) -> ZipEntry<'a> {
-    ZipEntry {
-        name,
-        data,
-        method,
-    }
+    ZipEntry { name, data, method }
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {

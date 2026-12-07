@@ -72,7 +72,10 @@ fn packs_minimal_tree_with_manifest_first() {
 
     let packed_manifest = archive.read_entry("mdz.json").expect("read manifest");
     let source_manifest = std::fs::read(dir.path().join("mdz.json")).expect("read source");
-    assert_eq!(packed_manifest, source_manifest, "plain pack copies bytes verbatim");
+    assert_eq!(
+        packed_manifest, source_manifest,
+        "plain pack copies bytes verbatim"
+    );
 }
 
 #[test]
@@ -83,7 +86,10 @@ fn entries_after_manifest_are_sorted_by_path_bytes() {
     let bytes = pack_dir(dir.path(), false).expect("pack succeeds");
     let archive = read::open(&bytes).expect("archive opens");
 
-    let names: Vec<&str> = archive.entries[1..].iter().map(|e| e.name.as_str()).collect();
+    let names: Vec<&str> = archive.entries[1..]
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
     let mut sorted = names.clone();
     sorted.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
     assert_eq!(names, sorted);
@@ -333,8 +339,7 @@ fn cli_json_output_parses_and_reports_failure() {
         .expect("run mdz");
 
     assert_eq!(output.status.code(), Some(1));
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("stdout is JSON");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout is JSON");
     assert_eq!(value["ok"], serde_json::Value::Bool(false));
     assert_eq!(value["specVersion"], "0.1");
     assert!(value["errors"].is_array());
@@ -358,7 +363,6 @@ fn cli_json_output_reports_success() {
         .expect("run mdz");
 
     assert!(output.status.success());
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("stdout is JSON");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout is JSON");
     assert_eq!(value["ok"], serde_json::Value::Bool(true));
 }

@@ -153,7 +153,12 @@ fn check_zip64_supported(pkg: &Package) -> Result<(), Report> {
     }
 
     let mut total = 22_u64; // end-of-central-directory record
-    total = add_entry_size(total, "mdz.json", pkg.manifest_bytes.len(), method_for("mdz.json"))?;
+    total = add_entry_size(
+        total,
+        "mdz.json",
+        pkg.manifest_bytes.len(),
+        method_for("mdz.json"),
+    )?;
     for (name, data) in &pkg.files {
         total = add_entry_size(total, name, data.len(), method_for(name))?;
     }
@@ -170,12 +175,7 @@ fn check_zip64_supported(pkg: &Package) -> Result<(), Report> {
 }
 
 /// Add one entry's worst-case archive footprint, checking the per-entry limits.
-fn add_entry_size(
-    total: u64,
-    name: &str,
-    data_len: usize,
-    method: Method,
-) -> Result<u64, Report> {
+fn add_entry_size(total: u64, name: &str, data_len: usize, method: Method) -> Result<u64, Report> {
     if name.len() > MAX_NAME {
         return Err(report(Diagnostic::new(
             "E503",

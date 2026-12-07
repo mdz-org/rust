@@ -6,15 +6,21 @@
 //! every numbered Markdown heading.
 
 fn heading_keys(md: &str) -> Vec<(usize, String)> {
-    md.lines().filter_map(|line| {
-        let t = line.trim_start();
-        let level = t.chars().take_while(|c| *c == '#').count();
-        if level == 0 || level > 6 { return None; }
-        let rest = t[level..].strip_prefix(' ')?;
-        let token = rest.split_whitespace().next()?.trim_end_matches('.');
-        if !token.starts_with(|c: char| c.is_ascii_digit()) { return None; }
-        Some((level, token.to_string()))
-    }).collect()
+    md.lines()
+        .filter_map(|line| {
+            let t = line.trim_start();
+            let level = t.chars().take_while(|c| *c == '#').count();
+            if level == 0 || level > 6 {
+                return None;
+            }
+            let rest = t[level..].strip_prefix(' ')?;
+            let token = rest.split_whitespace().next()?.trim_end_matches('.');
+            if !token.starts_with(|c: char| c.is_ascii_digit()) {
+                return None;
+            }
+            Some((level, token.to_string()))
+        })
+        .collect()
 }
 
 #[test]

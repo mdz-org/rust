@@ -89,9 +89,7 @@ pub fn run(cli: Cli) -> ExitCode {
 }
 
 fn run_pack(args: PackArgs) -> ExitCode {
-    let out = args
-        .output
-        .unwrap_or_else(|| default_output(&args.dir));
+    let out = args.output.unwrap_or_else(|| default_output(&args.dir));
 
     match pack::pack_to(&args.dir, &out, args.seal) {
         Ok(report) => {
@@ -182,7 +180,10 @@ fn default_target(archive: &Path) -> PathBuf {
 
 /// `E206` is the package reader's I/O diagnostic; it maps to exit code 3.
 fn is_io_error(report: &Report) -> bool {
-    report.errors.iter().any(|diagnostic| diagnostic.code == "E206")
+    report
+        .errors
+        .iter()
+        .any(|diagnostic| diagnostic.code == "E206")
 }
 
 fn print_human(report: &Report) {

@@ -1,9 +1,18 @@
 //! Structural parity test for the bilingual normative specification.
 //!
 //! Both `spec/SPEC.zh.md` and `spec/SPEC.en.md` are normative text. They must
-//! carry the same numbered heading sequence so section numbers and anchors line
-//! up one-to-one. This test compares the level and leading numeric token of
-//! every numbered Markdown heading.
+//! carry the same numbered heading sequence so section numbers line up
+//! one-to-one. This test compares the level and leading numeric token of every
+//! numbered Markdown heading.
+//!
+//! The specification lives in `mdz-org/spec` after the repository split; the
+//! files are read from `MDZ_SPEC_DIR` (default: the crate root) so the test
+//! follows the same checkout as the conformance corpus.
+
+#[allow(dead_code)]
+mod common;
+
+use common::spec_dir;
 
 fn heading_keys(md: &str) -> Vec<(usize, String)> {
     md.lines()
@@ -23,6 +32,11 @@ fn heading_keys(md: &str) -> Vec<(usize, String)> {
         .collect()
 }
 
+fn spec_text(name: &str) -> String {
+    let path = spec_dir().join("spec").join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+}
+
 #[test]
 fn heading_key_extraction() {
     let md = "# Title\n## 1. 概述\n### 1.1 范围\n";
@@ -31,7 +45,7 @@ fn heading_key_extraction() {
 
 #[test]
 fn spec_heading_sequences_match() {
-    let zh = include_str!("../spec/SPEC.zh.md");
-    let en = include_str!("../spec/SPEC.en.md");
-    assert_eq!(heading_keys(zh), heading_keys(en));
+    let zh = spec_text("SPEC.zh.md");
+    let en = spec_text("SPEC.en.md");
+    assert_eq!(heading_keys(&zh), heading_keys(&en));
 }

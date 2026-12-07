@@ -86,13 +86,25 @@ backslash paths, duplicate entries, symlinks, zip64, encryption).
 cargo install --path .
 ```
 
+## Repositories
+
+The specification, JSON Schema, examples, and conformance corpus are published
+in [`mdz-org/spec`](https://github.com/mdz-org/spec). This reference CLI lives
+in [`mdz-org/rust`](https://github.com/mdz-org/rust).
+
 ## Specification
 
-- [Chinese specification](spec/SPEC.zh.md)
-- [English specification](spec/SPEC.en.md)
-- [JSON Schema](schema/mdz.schema.json)
-- Conformance corpus: [`conformance/cases`](conformance/cases), with the
-  expected diagnostics for each case in its `expected.json`.
+- Specification repository: [`mdz-org/spec`](https://github.com/mdz-org/spec)
+- [Chinese specification](https://github.com/mdz-org/spec/blob/main/spec/SPEC.zh.md)
+- [English specification](https://github.com/mdz-org/spec/blob/main/spec/SPEC.en.md)
+- [JSON Schema](https://github.com/mdz-org/spec/blob/main/schema/mdz.schema.json)
+- Conformance corpus:
+  [`conformance/cases`](https://github.com/mdz-org/spec/tree/main/conformance/cases),
+  with the expected diagnostics for each case in its `expected.json`.
+
+In the monorepo these files are at `spec/`, `schema/`, `examples/`, and
+`conformance/`. Rust tests read them from `MDZ_SPEC_DIR` when it is set
+(default: the crate root), so CI can pin the specification repository at a tag.
 
 ## Non-goals
 
@@ -102,5 +114,15 @@ invalid names are reported, not repaired.
 
 ## Compatibility
 
-`mdz 0.1.x` implements `specVersion 0.1`. Readers accept the same major version
-and ignore unknown top-level manifest fields.
+| mdz | specVersion |
+| --- | --- |
+| 0.1.x | 0.1 |
+
+Readers accept the same major version and ignore unknown top-level manifest
+fields.
+
+## License
+
+The CLI is licensed under MIT OR Apache-2.0 (`LICENSE-MIT`, `LICENSE-APACHE`).
+The specification text is CC-BY-4.0 (`LICENSE-SPEC`); the JSON Schema and
+conformance corpus are Apache-2.0.

@@ -5,13 +5,16 @@
 //! later validation stages.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
 use crate::error::{Diagnostic, Options, Report};
 use crate::links;
-use crate::package::Package;
+use crate::manifest;
+use crate::package::{self, Package};
 use crate::paths;
+use crate::zip::read::{self, Archive};
 
 /// Validate a loaded package and return every diagnostic found.
 pub fn validate(pkg: &Package, opts: &Options) -> Report {
@@ -28,6 +31,103 @@ pub fn validate(pkg: &Package, opts: &Options) -> Report {
 
     report.sort();
     report
+}
+
+/// Validate a directory package or an archive.
+///
+/// Directories are loaded and validated as directory packages. Archives are
+/// opened, their `mdz.json` entry is parsed into a package, and the remaining
+/// entries are validated as package files. Archive-layout diagnostics are added
+/// only when `opts.canonical` is set, since the canonical tier is a property of
+/// archives alone. Every diagnostic is aggregated and sorted.
+///
+/// An `Err` carries the message for an unreadable path (exit code 3).
+pub fn validate_target(path: &Path, opts: &Options) -> Result<Report, String> {
+    if path.is_dir() {
+        return match package::load_dir(path) {
+            Ok(pkg) => Ok(validate(&pkg, opts)),
+            Err(report) => Ok(report),
+        };
+    }
+
+    let bytes =
+        std::fs::read(path).map_err(|err| format!("cannot read `{}`: {err}", path.display()))?;
+    match read::open(&bytes) {
+        Ok(archive) => Ok(validate_archive(&archive, opts)),
+        Err(mut report) => {
+            report.sort();
+            Ok(report)
+        }
+    }
+}
+
+/// Validate an opened archive by reconstructing its package view.
+fn validate_archive(archive: &Archive, opts: &Options) -> Report {
+    let mut report = Report::default();
+
+    // An unreadable manifest short-circuits: no package can be built without it.
+    let Some(manifest_bytes) = read_manifest(archive, &mut report) else {
+        report.sort();
+        return report;
+    };
+    let manifest = match manifest::parse(&manifest_bytes) {
+        Ok(manifest) => manifest,
+        Err(diagnostic) => {
+            report.errors.push(diagnostic);
+            report.sort();
+            return report;
+        }
+    };
+
+    let mut files = BTreeMap::new();
+    for entry in &archive.entries {
+        if entry.name == "mdz.json" {
+            continue;
+        }
+        match archive.read_entry(&entry.name) {
+            Ok(bytes) => {
+                files.insert(entry.name.clone(), bytes);
+            }
+            Err(diagnostic) => report.errors.push(diagnostic),
+        }
+    }
+
+    let pkg = Package {
+        manifest,
+        manifest_bytes,
+        files,
+    };
+    let package_report = validate(&pkg, opts);
+    report.errors.extend(package_report.errors);
+    report.warnings.extend(package_report.warnings);
+
+    if opts.canonical {
+        report.errors.extend(read::check_canonical(archive).errors);
+    }
+
+    report.sort();
+    report
+}
+
+/// Read the `mdz.json` entry, reporting `E100` when the archive has none.
+fn read_manifest(archive: &Archive, report: &mut Report) -> Option<Vec<u8>> {
+    let present = archive.entries.iter().any(|entry| entry.name == "mdz.json");
+    if !present {
+        report.errors.push(Diagnostic::new(
+            "E100",
+            Some("mdz.json".to_string()),
+            "package has no mdz.json",
+        ));
+        return None;
+    }
+
+    match archive.read_entry("mdz.json") {
+        Ok(bytes) => Some(bytes),
+        Err(diagnostic) => {
+            report.errors.push(diagnostic);
+            None
+        }
+    }
 }
 
 /// Apply the package path rules to every listed path and every file key.

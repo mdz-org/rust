@@ -10,7 +10,7 @@ use mdz::zip::write::{build, Method, ZipEntry};
 use common::fixture;
 
 const MANIFEST: &[u8] =
-    b"{\"specVersion\":\"0.1\",\"entry\":\"doc.md\",\"documents\":[{\"path\":\"doc.md\"}]}";
+    b"{\"specVersion\":\"0.1\",\"entry\":\"doc.md\",\"documents\":[{\"path\":\"doc.md\"}],\"assets\":[]}";
 const DOCUMENT: &[u8] = b"# Hello\n\nA minimal MDZ package.\n";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 

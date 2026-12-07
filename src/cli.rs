@@ -4,8 +4,9 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Value};
 
-use crate::error::{Diagnostic, Report};
+use crate::error::{Diagnostic, Options, Report};
 use crate::pack;
+use crate::validate;
 
 /// Deterministic Markdown archive tool.
 #[derive(Debug, Parser)]
@@ -81,7 +82,8 @@ pub struct CheckArgs {
 pub fn run(cli: Cli) -> ExitCode {
     match cli.command {
         Command::Pack(args) => run_pack(args),
-        Command::Unpack(_) | Command::Check(_) => {
+        Command::Check(args) => run_check(args),
+        Command::Unpack(_) => {
             eprintln!("not implemented");
             ExitCode::from(2)
         }
@@ -110,6 +112,37 @@ fn run_pack(args: PackArgs) -> ExitCode {
             ExitCode::from(code)
         }
     }
+}
+
+fn run_check(args: CheckArgs) -> ExitCode {
+    let opts = Options {
+        canonical: args.canonical,
+        require_seal: args.require_seal,
+        skip_seal_check: false,
+    };
+
+    let report = match validate::validate_target(&args.path, &opts) {
+        Ok(report) => report,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(3);
+        }
+    };
+
+    if args.json {
+        println!("{}", to_json(&report));
+    } else {
+        print_human(&report);
+    }
+
+    let code: u8 = if report.ok() {
+        0
+    } else if is_io_error(&report) {
+        3
+    } else {
+        1
+    };
+    ExitCode::from(code)
 }
 
 /// Default output path: `<directory-file-name>.mdz` in the current directory.

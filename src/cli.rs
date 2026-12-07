@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use crate::error::{Diagnostic, Options, Report};
 use crate::pack;
+use crate::unpack;
 use crate::validate;
 
 /// Deterministic Markdown archive tool.
@@ -83,10 +84,7 @@ pub fn run(cli: Cli) -> ExitCode {
     match cli.command {
         Command::Pack(args) => run_pack(args),
         Command::Check(args) => run_check(args),
-        Command::Unpack(_) => {
-            eprintln!("not implemented");
-            ExitCode::from(2)
-        }
+        Command::Unpack(args) => run_unpack(args),
     }
 }
 
@@ -145,6 +143,26 @@ fn run_check(args: CheckArgs) -> ExitCode {
     ExitCode::from(code)
 }
 
+fn run_unpack(args: UnpackArgs) -> ExitCode {
+    let target = args.dir.unwrap_or_else(|| default_target(&args.archive));
+
+    match unpack::unpack_file(&args.archive, &target) {
+        Ok(report) => {
+            let code: u8 = if report.ok() { 0 } else { 1 };
+            if args.json {
+                println!("{}", to_json(&report));
+            } else {
+                print_human(&report);
+            }
+            ExitCode::from(code)
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::from(3)
+        }
+    }
+}
+
 /// Default output path: `<directory-file-name>.mdz` in the current directory.
 fn default_output(dir: &Path) -> PathBuf {
     let name = dir
@@ -152,6 +170,14 @@ fn default_output(dir: &Path) -> PathBuf {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "package".to_string());
     PathBuf::from(format!("{name}.mdz"))
+}
+
+/// Default extraction target: the archive file stem in the current directory.
+fn default_target(archive: &Path) -> PathBuf {
+    archive
+        .file_stem()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("package"))
 }
 
 /// `E206` is the package reader's I/O diagnostic; it maps to exit code 3.

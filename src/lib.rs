@@ -6,5 +6,6 @@ pub mod manifest;
 pub mod package;
 pub mod pack;
 pub mod paths;
+pub mod unpack;
 pub mod validate;
 pub mod zip;

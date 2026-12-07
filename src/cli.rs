@@ -1,7 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
+use serde_json::{json, Value};
+
+use crate::error::{Diagnostic, Report};
+use crate::pack;
 
 /// Deterministic Markdown archive tool.
 #[derive(Debug, Parser)]
@@ -73,13 +77,80 @@ pub struct CheckArgs {
 
 /// Execute the requested command.
 ///
-/// Subcommand behavior is implemented in later tasks; for now every command
-/// reports that it is not implemented and exits with the usage code.
+/// Commands not yet implemented report that fact and exit with the usage code.
 pub fn run(cli: Cli) -> ExitCode {
     match cli.command {
-        Command::Pack(_) | Command::Unpack(_) | Command::Check(_) => {
+        Command::Pack(args) => run_pack(args),
+        Command::Unpack(_) | Command::Check(_) => {
             eprintln!("not implemented");
             ExitCode::from(2)
         }
     }
+}
+
+fn run_pack(args: PackArgs) -> ExitCode {
+    let out = args
+        .output
+        .unwrap_or_else(|| default_output(&args.dir));
+
+    match pack::pack_to(&args.dir, &out, args.seal) {
+        Ok(report) => {
+            if args.json {
+                println!("{}", to_json(&report));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(report) => {
+            let code: u8 = if is_io_error(&report) { 3 } else { 1 };
+            if args.json {
+                println!("{}", to_json(&report));
+            } else {
+                print_human(&report);
+            }
+            ExitCode::from(code)
+        }
+    }
+}
+
+/// Default output path: `<directory-file-name>.mdz` in the current directory.
+fn default_output(dir: &Path) -> PathBuf {
+    let name = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "package".to_string());
+    PathBuf::from(format!("{name}.mdz"))
+}
+
+/// `E206` is the package reader's I/O diagnostic; it maps to exit code 3.
+fn is_io_error(report: &Report) -> bool {
+    report.errors.iter().any(|diagnostic| diagnostic.code == "E206")
+}
+
+fn print_human(report: &Report) {
+    for diagnostic in report.errors.iter().chain(&report.warnings) {
+        match &diagnostic.path {
+            Some(path) => eprintln!("{} {}: {}", diagnostic.code, path, diagnostic.message),
+            None => eprintln!("{}: {}", diagnostic.code, diagnostic.message),
+        }
+    }
+}
+
+fn to_json(report: &Report) -> String {
+    let errors: Vec<Value> = report.errors.iter().map(diagnostic_json).collect();
+    let warnings: Vec<Value> = report.warnings.iter().map(diagnostic_json).collect();
+    json!({
+        "ok": report.ok(),
+        "specVersion": "0.1",
+        "errors": errors,
+        "warnings": warnings,
+    })
+    .to_string()
+}
+
+fn diagnostic_json(diagnostic: &Diagnostic) -> Value {
+    json!({
+        "code": diagnostic.code,
+        "path": diagnostic.path,
+        "message": diagnostic.message,
+    })
 }

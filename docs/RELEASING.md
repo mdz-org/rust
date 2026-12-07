@@ -75,6 +75,7 @@ set `MDZ_SPEC_DIR` to that checkout, for example:
 
 ```yaml
 - uses: actions/checkout@v4
+- uses: actions/checkout@v4
   with:
     repository: mdz-org/spec
     ref: v0.1.0
@@ -100,22 +101,29 @@ Maintainer confirmation required.
 Maintainer confirmation required. The split script printed the exact commands;
 run them one at a time:
 
+Option A creates the repository with `gh`, adds `origin`, and pushes `main`:
+
 ```sh
-# Specification repository
+gh repo create mdz-org/spec --public --source=../mdz-spec --remote=origin --push
+git -C ../mdz-spec push origin v0.1.0
+gh repo create mdz-org/rust --public --source=../mdz-rust --remote=origin --push
+git -C ../mdz-rust push origin v0.1.0
+```
+
+Option B creates an empty repository on GitHub by hand, then adds the remote
+and pushes:
+
+```sh
 git -C ../mdz-spec remote add origin git@github.com:mdz-org/spec.git
 git -C ../mdz-spec push -u origin main
 git -C ../mdz-spec push origin v0.1.0
-gh repo create mdz-org/spec --public --source=../mdz-spec --remote=origin --push
-
-# Reference implementation repository
 git -C ../mdz-rust remote add origin git@github.com:mdz-org/rust.git
 git -C ../mdz-rust push -u origin main
 git -C ../mdz-rust push origin v0.1.0
-gh repo create mdz-org/rust --public --source=../mdz-rust --remote=origin --push
 ```
 
-If `gh repo create` is used with `--push`, it pushes the current branch; push
-the tag separately. Do not create the repositories before the spec is tagged.
+Use one option per repository, not both. Push the tags separately. Do not
+create the repositories before the spec is tagged.
 
 ## 7. Publish to crates.io
 

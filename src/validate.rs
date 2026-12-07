@@ -1,14 +1,15 @@
 //! Core package validation (`mdz check`).
 //!
 //! Covers manifest completeness, path rules, inventory, Markdown placement,
-//! entry/id/cover membership, and seals. Link and archive-layout checks belong
-//! to later validation stages.
+//! entry/id/cover membership, links, and seals. Archive-layout checks belong to
+//! later validation stages.
 
 use std::collections::{BTreeMap, HashSet};
 
 use sha2::{Digest, Sha256};
 
 use crate::error::{Diagnostic, Options, Report};
+use crate::links;
 use crate::package::Package;
 use crate::paths;
 
@@ -22,6 +23,7 @@ pub fn validate(pkg: &Package, opts: &Options) -> Report {
     check_entry(pkg, &mut report);
     check_ids(pkg, &mut report);
     check_cover(pkg, &mut report);
+    report.errors.extend(links::check(pkg).errors);
     check_seals(pkg, opts, &mut report);
 
     report.sort();

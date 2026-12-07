@@ -7,18 +7,22 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
-
 use crate::error::{Diagnostic, Options, Report};
 use crate::links;
 use crate::manifest;
 use crate::package::{self, Package};
 use crate::paths;
+use crate::sha256_hex;
 use crate::zip::read::{self, Archive};
 
 /// Validate a loaded package and return every diagnostic found.
+///
+/// Diagnostics collected while loading the directory (for example `E205` for a
+/// symlink) are folded in first, so one run reports both loading and validation
+/// problems.
 pub fn validate(pkg: &Package, opts: &Options) -> Report {
     let mut report = Report::default();
+    report.errors.extend(pkg.diagnostics.iter().cloned());
 
     check_paths(pkg, &mut report);
     check_inventory(pkg, &mut report);
@@ -48,6 +52,14 @@ pub fn validate_target(path: &Path, opts: &Options) -> Result<Report, String> {
             Ok(pkg) => Ok(validate(&pkg, opts)),
             Err(report) => Ok(report),
         };
+    }
+
+    // A FIFO or device would block or produce unbounded input; refuse anything
+    // that is not a regular file before reading it.
+    let metadata = std::fs::metadata(path)
+        .map_err(|err| format!("cannot read `{}`: {err}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("`{}` is not a regular file", path.display()));
     }
 
     let bytes =
@@ -96,6 +108,7 @@ fn validate_archive(archive: &Archive, opts: &Options) -> Report {
         manifest,
         manifest_bytes,
         files,
+        diagnostics: Vec::new(),
     };
     let package_report = validate(&pkg, opts);
     report.errors.extend(package_report.errors);
@@ -247,12 +260,16 @@ fn check_entry(pkg: &Package, report: &mut Report) {
     }
 }
 
-/// Explicit document ids are unique.
+/// Document identifiers are unique.
+///
+/// A document without an explicit `id` uses its `path`, so the default takes
+/// part in uniqueness too: an explicit `id` equal to another document's path is
+/// a duplicate.
 fn check_ids(pkg: &Package, report: &mut Report) {
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
     for document in &pkg.manifest.documents {
-        let Some(id) = &document.id else { continue };
-        if !seen.insert(id.as_str()) {
+        let id = document.id.as_deref().unwrap_or(&document.path);
+        if !seen.insert(id) {
             report.errors.push(Diagnostic::new(
                 "E306",
                 Some(document.path.clone()),
@@ -341,15 +358,4 @@ fn is_sha256(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        write!(&mut out, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    out
 }

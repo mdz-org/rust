@@ -7,21 +7,25 @@
 
 use std::fs::OpenOptions;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::canonical::{method_for, Method};
 use crate::error::{Diagnostic, Options, Report};
 use crate::package::{self, Package};
+use crate::sha256_hex;
 use crate::validate;
 use crate::zip::write::{build, ZipEntry};
 
 /// Largest value representable by the 32-bit ZIP fields.
 const MAX_U32: u64 = u32::MAX as u64;
-/// Largest number of entries representable by the 16-bit ZIP field.
-const MAX_ENTRIES: usize = u16::MAX as usize;
+/// Largest number of entries the v0.1 writer accepts.
+///
+/// The ZIP end-of-central-directory field is 16 bits, but `0xFFFF` is the
+/// zip64 sentinel that the reader rejects (`E503`). The writer therefore caps
+/// the total at 65,534 entries, manifest included.
+const MAX_ENTRIES: usize = u16::MAX as usize - 1;
 /// Largest entry-name length representable by the 16-bit ZIP field.
 const MAX_NAME: usize = u16::MAX as usize;
 
@@ -148,7 +152,7 @@ fn check_zip64_supported(pkg: &Package) -> Result<(), Report> {
         return Err(report(Diagnostic::new(
             "E503",
             None,
-            "package has more than 65535 entries",
+            "package has more than 65534 entries (manifest included)",
         )));
     }
 
@@ -209,22 +213,64 @@ fn deflate_upper_bound(len: u64) -> u64 {
     len.saturating_add(len / 1000).saturating_add(64)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        write!(&mut out, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    out
-}
-
 fn report(diagnostic: Diagnostic) -> Report {
     Report {
         errors: vec![diagnostic],
         warnings: Vec::new(),
     }
+}
+
+/// Why the input or output path cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathError {
+    /// The paths are individually valid but the combination is not: exit 2.
+    Usage(String),
+    /// A path could not be resolved on the filesystem: exit 3.
+    Io(String),
+}
+
+impl PathError {
+    /// Human-readable message for stderr.
+    pub fn message(&self) -> &str {
+        match self {
+            PathError::Usage(message) | PathError::Io(message) => message,
+        }
+    }
+}
+
+/// Resolve the input directory and output file to absolute paths.
+///
+/// The input directory is canonicalized, and the output path is canonicalized
+/// through its parent and then joined with its file name, so `..` segments and
+/// symlinks cannot disguise an output that lands inside the input. An output
+/// equal to or inside the input directory is a usage error: packing would
+/// either overwrite a package file or add an unlisted file to the source tree.
+pub fn resolve_pack_paths(root: &Path, out: &Path) -> Result<(PathBuf, PathBuf), PathError> {
+    let root = root
+        .canonicalize()
+        .map_err(|err| PathError::Io(format!("cannot resolve `{}`: {err}", root.display())))?;
+
+    let parent = out
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent = parent
+        .canonicalize()
+        .map_err(|err| PathError::Io(format!("cannot resolve `{}`: {err}", parent.display())))?;
+    let name = out
+        .file_name()
+        .ok_or_else(|| PathError::Usage(format!("invalid output path `{}`", out.display())))?;
+    let out = parent.join(name);
+
+    if out.starts_with(&root) {
+        return Err(PathError::Usage(format!(
+            "output `{}` must be outside the input directory `{}`",
+            out.display(),
+            root.display()
+        )));
+    }
+
+    Ok((root, out))
 }
 
 /// Write `bytes` to a temporary file next to `out`, then rename it into place.
@@ -262,4 +308,45 @@ fn write_atomic(out: &Path, bytes: &[u8]) -> io::Result<()> {
         io::ErrorKind::AlreadyExists,
         "could not create a temporary output file",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::{Document, Manifest};
+
+    fn package_with_files(count: usize) -> Package {
+        let manifest = Manifest {
+            spec_version: "0.1".to_string(),
+            entry: "d0.md".to_string(),
+            documents: vec![Document {
+                id: None,
+                path: "d0.md".to_string(),
+                title: None,
+                summary: None,
+                order: None,
+                sha256: None,
+            }],
+            assets: Vec::new(),
+            presentation: None,
+        };
+        let files = (0..count)
+            .map(|index| (format!("f{index}.md"), Vec::new()))
+            .collect();
+        Package {
+            manifest,
+            manifest_bytes: Vec::new(),
+            files,
+            diagnostics: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn entry_limit_is_65534_including_the_manifest() {
+        // 65,533 files + mdz.json = 65,534 entries: the maximum.
+        assert!(check_zip64_supported(&package_with_files(65_533)).is_ok());
+        // One more file would need the 0xFFFF sentinel the reader rejects.
+        let report = check_zip64_supported(&package_with_files(65_534)).expect_err("too many");
+        assert_eq!(report.errors[0].code, "E503");
+    }
 }

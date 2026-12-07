@@ -1,7 +1,9 @@
 //! Canonical compression rule.
 //!
 //! The archive format fixes which entries are STORED and which are DEFLATED so
-//! that every implementation produces the same bytes for the same package.
+//! that every implementation produces the same structural layout for the same
+//! package. The bytes inside a DEFLATE stream still depend on the encoder
+//! (design doc §8.5); only the layout is fixed.
 
 /// Compression method stored in a ZIP entry header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

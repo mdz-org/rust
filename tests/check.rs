@@ -144,6 +144,30 @@ fn nonexistent_path_exits_3() {
 }
 
 #[test]
+fn json_io_error_prints_an_empty_envelope() {
+    let dir = tempdir();
+    let missing = dir.path().join("missing.mdz");
+
+    let output = cli()
+        .arg("check")
+        .arg(&missing)
+        .arg("--json")
+        .output()
+        .expect("run check");
+
+    assert_eq!(output.status.code(), Some(3));
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout is JSON");
+    assert_eq!(value["ok"], serde_json::Value::Bool(false));
+    assert_eq!(value["specVersion"], "0.1");
+    assert_eq!(value["errors"], serde_json::json!([]));
+    assert_eq!(value["warnings"], serde_json::json!([]));
+    assert!(
+        !output.stderr.is_empty(),
+        "the human message stays on stderr"
+    );
+}
+
+#[test]
 fn directory_with_missing_relative_link_exits_1_with_e401() {
     let dir = tempdir();
     write_tree(dir.path());

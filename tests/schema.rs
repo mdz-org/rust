@@ -180,3 +180,11 @@ fn rejects_spec_version_major_overflow() {
     let bad = VALID.replace("\"0.1\"", "\"4294967296.0\"");
     assert_eq!(manifest::parse(bad.as_bytes()).err().unwrap().code, "E104");
 }
+
+#[test]
+fn duplicate_object_keys_keep_the_last_value() {
+    // v0.1 pins last-wins for duplicate keys; rejection is out of scope.
+    let text = r#"{"specVersion":"0.1","specVersion":"0.1","entry":"a.md","entry":"b.md","documents":[{"path":"a.md"},{"path":"b.md"}],"assets":[]}"#;
+    let manifest = manifest::parse(text.as_bytes()).expect("duplicate keys are accepted");
+    assert_eq!(manifest.entry, "b.md");
+}

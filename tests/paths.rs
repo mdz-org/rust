@@ -44,6 +44,13 @@ fn rejects_non_nfc() {
 }
 
 #[test]
+fn rejects_drive_letter_segments() {
+    for p in ["C:/evil.md", "C:evil.md", "a/C:/b", "a/b/D:doc.md"] {
+        assert_eq!(paths::check_package_path(p), Err("E200"), "{p:?}");
+    }
+}
+
+#[test]
 fn detects_case_collisions_and_duplicates() {
     let paths = vec!["A.md".to_string(), "a.md".to_string(), "a.md".to_string()];
     let diagnostics = paths::check_path_set(&paths);

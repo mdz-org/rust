@@ -74,16 +74,22 @@ fn check_destination(containing: &str, raw: &str, pkg: &Package) -> Option<Diagn
     let decoded = percent_decode_str(path).decode_utf8_lossy();
 
     // A fragment-only or query-only destination refers to the document itself.
-    if decoded.is_empty() || is_external(&decoded) {
+    if decoded.is_empty() {
         return None;
     }
 
+    // Root-absolute comes before the external check: a `//host/path`
+    // destination has no scheme and starts with `/`, so it is root-absolute.
     if decoded.starts_with('/') {
         return Some(Diagnostic::new(
             "E402",
             Some(containing.to_string()),
             format!("link `{raw}` in `{containing}` is root-absolute"),
         ));
+    }
+
+    if is_external(&decoded) {
+        return None;
     }
 
     if decoded.ends_with('/') {
@@ -123,9 +129,12 @@ fn check_destination(containing: &str, raw: &str, pkg: &Package) -> Option<Diagn
     ))
 }
 
-/// Whether a destination leaves the package: a `//` prefix or a URI scheme.
+/// Whether a destination leaves the package because it has a URI scheme.
+///
+/// Root-absolute destinations (`/...`, including `//host/path`) are handled
+/// before this check and reported as `E402`.
 fn is_external(destination: &str) -> bool {
-    destination.starts_with("//") || has_scheme(destination)
+    has_scheme(destination)
 }
 
 /// Match `^[A-Za-z][A-Za-z0-9+.-]*:`.

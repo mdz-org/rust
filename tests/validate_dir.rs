@@ -137,6 +137,19 @@ fn duplicate_document_ids_is_e306() {
 }
 
 #[test]
+fn implicit_path_id_takes_part_in_uniqueness() {
+    // `a.md` has the implicit id `a.md`; the second document explicitly claims
+    // the same id.
+    let json = manifest(r#"{"path":"a.md"},{"id":"a.md","path":"b.md"}"#, "", "a.md");
+    let report = checked(&[
+        ("mdz.json", json.as_str()),
+        ("a.md", "# a"),
+        ("b.md", "# b"),
+    ]);
+    assert_has(&report, "E306");
+}
+
+#[test]
 fn cover_outside_assets_is_e307() {
     let json = manifest_with(
         r#"{"path":"doc.md"}"#,
@@ -226,4 +239,93 @@ fn sorts_by_tier_then_path_then_code() {
             ("E300", Some("a.md")),
         ]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Walk diagnostics: non-fatal loading problems are aggregated by `validate`.
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_filename_is_aggregated_as_e204() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let json = manifest(r#"{"path":"doc.md"}"#, "", "doc.md");
+    let dir = tree(&[("mdz.json", json.as_str()), ("doc.md", "# hi")]);
+    let name = std::ffi::OsStr::from_bytes(b"bad\xff.md");
+    fs::write(dir.path().join(name), b"x").expect("write non-UTF-8 file");
+
+    let package = load(&dir).expect("non-fatal walk problem still loads");
+    assert!(
+        package.diagnostics.iter().any(|d| d.code == "E204"),
+        "expected E204, got {:?}",
+        package.diagnostics
+    );
+    let report = validate(&package, &Options::default());
+    assert_has(&report, "E204");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_is_aggregated_as_e205() {
+    use std::os::unix::fs::symlink;
+
+    let json = manifest(r#"{"path":"doc.md"}"#, "", "doc.md");
+    let dir = tree(&[("mdz.json", json.as_str()), ("doc.md", "# hi")]);
+    symlink("doc.md", dir.path().join("link.md")).expect("create symlink");
+
+    let package = load(&dir).expect("a symlink is a non-fatal walk problem");
+    assert!(
+        package.diagnostics.iter().any(|d| d.code == "E205"),
+        "expected E205, got {:?}",
+        package.diagnostics
+    );
+    assert_has(&validate(&package, &Options::default()), "E205");
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_file_is_aggregated_as_e206() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let json = manifest(r#"{"path":"doc.md"}"#, "", "doc.md");
+    let dir = tree(&[
+        ("mdz.json", json.as_str()),
+        ("doc.md", "# hi"),
+        ("secret.txt", "hidden"),
+    ]);
+    let secret = dir.path().join("secret.txt");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).expect("chmod");
+
+    if fs::read(&secret).is_ok() {
+        // Running as root: permissions do not make the file unreadable.
+        return;
+    }
+
+    let package = load(&dir).expect("an unreadable file is a non-fatal walk problem");
+    assert!(
+        package.diagnostics.iter().any(|d| d.code == "E206"),
+        "expected E206, got {:?}",
+        package.diagnostics
+    );
+    assert_has(&validate(&package, &Options::default()), "E206");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_and_broken_link_are_reported_together() {
+    use std::os::unix::fs::symlink;
+
+    let json = manifest(r#"{"path":"doc.md"}"#, "", "doc.md");
+    let dir = tree(&[
+        ("mdz.json", json.as_str()),
+        ("doc.md", "# hi\n\nSee [missing](missing.md).\n"),
+    ]);
+    symlink("doc.md", dir.path().join("link.md")).expect("create symlink");
+
+    let package = load(&dir).expect("the load itself succeeds");
+    let report = validate(&package, &Options::default());
+
+    assert_has(&report, "E205");
+    assert_has(&report, "E401");
 }

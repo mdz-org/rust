@@ -13,8 +13,9 @@ use crate::error::Diagnostic;
 /// Validate a single package-internal path.
 ///
 /// Returns `Err("E200")` when the path is structurally invalid (empty, absolute,
-/// trailing `/`, backslash, control character, or an empty / `.` / `..`
-/// segment) and `Err("E201")` when it is not NFC normalized.
+/// trailing `/`, backslash, control character, an empty / `.` / `..` segment, or
+/// a Windows drive prefix such as `C:` in any segment) and `Err("E201")` when it
+/// is not NFC normalized.
 pub fn check_package_path(path: &str) -> Result<(), &'static str> {
     if path.is_empty()
         || path.starts_with('/')
@@ -25,10 +26,9 @@ pub fn check_package_path(path: &str) -> Result<(), &'static str> {
         return Err("E200");
     }
 
-    if path
-        .split('/')
-        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
-    {
+    if path.split('/').any(|segment| {
+        segment.is_empty() || segment == "." || segment == ".." || has_drive_prefix(segment)
+    }) {
         return Err("E200");
     }
 
@@ -37,6 +37,15 @@ pub fn check_package_path(path: &str) -> Result<(), &'static str> {
     }
 
     Ok(())
+}
+
+/// Whether `segment` starts with a Windows drive prefix (`^[A-Za-z]:`).
+///
+/// A drive prefix anywhere would let a naive `Path::join` resolve to another
+/// volume, so every segment is checked, not just the first.
+fn has_drive_prefix(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 /// Check a set of paths for case-only collisions and exact duplicates.

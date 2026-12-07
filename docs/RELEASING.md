@@ -12,8 +12,9 @@ push, tag, publish) happens only after the maintainer's explicit confirmation.
 
 ## 0. Prepare the split trees
 
-Run from the monorepo (the working tree must be clean; the script clones
-`HEAD`):
+Run from the monorepo. The script clones `HEAD`, so commit anything you want
+included. It warns (but does not refuse) when the working tree is dirty, because
+uncommitted changes are not included in either output tree:
 
 ```sh
 bash scripts/split-repos.sh --dry-run   # build and verify, print nothing to run
@@ -27,7 +28,8 @@ The script:
 - keeps `spec/`, `schema/`, `conformance/`, `examples/`, and
   `docs/superpowers/specs/` in `../mdz-spec`;
 - keeps everything else, including `schema/` (the crate embeds it at compile
-  time), in `../mdz-rust`;
+  time), in `../mdz-rust`, except `tools/` and `scripts/`, which are
+  monorepo-only and omitted from both trees;
 - copies `LICENSE-SPEC` and `LICENSE-APACHE` into the spec tree (with
   Apache-2.0 notes under `schema/` and `conformance/`) and the MIT/Apache pair
   into the rust tree;
@@ -132,6 +134,9 @@ create the repositories before the spec is tagged.
 Maintainer confirmation required.
 
 - [ ] Confirm the rust CI is green against spec `v0.1.0`.
+- [ ] Re-check the IANA media-type registry and the common extension tables:
+      `.mdz` and `application/mdz+zip` must still be unclaimed. If either is
+      taken, stop and revisit Section 13 of the specification before publishing.
 - [ ] In `../mdz-rust`: `cargo publish --dry-run`.
 - [ ] In `../mdz-rust`: `cargo publish`.
 - [ ] Create the GitHub release notes for `v0.1.0` in both repositories.

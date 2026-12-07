@@ -90,6 +90,13 @@ fn u16_of(value: usize) -> u16 {
 }
 
 /// Write `entries` into canonical ZIP bytes in exactly the order given.
+///
+/// # Panics
+///
+/// Panics when an entry needs zip64: a name longer than 65,535 bytes, a
+/// compressed or uncompressed size above `u32::MAX`, or a total archive layout
+/// larger than `4 GiB`. Callers must enforce those limits first (see
+/// `pack::check_zip64_supported`); the v0.1 writer has no zip64 fallback.
 pub fn build(entries: &[ZipEntry<'_>]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();

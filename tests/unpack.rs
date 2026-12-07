@@ -12,6 +12,7 @@ use mdz::error::Options;
 use mdz::pack::pack_dir;
 use mdz::unpack::unpack_file;
 use mdz::validate::validate_target;
+use mdz::zip::write::{build, Method, ZipEntry};
 
 use common::fixture;
 
@@ -176,5 +177,89 @@ fn default_target_is_the_archive_stem_in_the_current_directory() {
     assert!(
         dir.path().join("pkg").join("mdz.json").exists(),
         "default target is the archive file stem"
+    );
+}
+
+#[test]
+fn json_io_error_prints_an_empty_envelope() {
+    let dir = tempdir();
+    let missing = dir.path().join("missing.mdz");
+    let target = dir.path().join("out");
+
+    let output = cli()
+        .arg("unpack")
+        .arg(&missing)
+        .arg("-d")
+        .arg(&target)
+        .arg("--json")
+        .output()
+        .expect("run unpack");
+
+    assert_eq!(output.status.code(), Some(3));
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout is JSON");
+    assert_eq!(value["ok"], serde_json::Value::Bool(false));
+    assert_eq!(value["errors"], serde_json::json!([]));
+    assert_eq!(value["warnings"], serde_json::json!([]));
+    assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn failed_extraction_removes_the_temporary_directory() {
+    const MANIFEST_JSON: &[u8] =
+        br#"{"specVersion":"0.1","entry":"doc.md","documents":[{"path":"doc.md"}],"assets":[]}"#;
+    const DOC: &[u8] = b"# Hello\n\nA minimal MDZ package.\n";
+
+    let mut bytes = build(&[
+        ZipEntry {
+            name: "mdz.json",
+            data: MANIFEST_JSON,
+            method: Method::Store,
+        },
+        ZipEntry {
+            name: "doc.md",
+            data: DOC,
+            method: Method::Deflate,
+        },
+    ]);
+
+    // Corrupt doc.md's central-directory CRC so `open` succeeds but
+    // `read_entry` fails during extraction.
+    let eocd = bytes
+        .windows(4)
+        .rposition(|window| window == 0x0605_4b50_u32.to_le_bytes())
+        .expect("EOCD signature");
+    let cd = u32::from_le_bytes(bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+    let second = cd + 46 + "mdz.json".len();
+    let crc = u32::from_le_bytes(bytes[second + 16..second + 20].try_into().unwrap());
+    bytes[second + 16..second + 20].copy_from_slice(&(crc ^ 0xffff_ffff).to_le_bytes());
+
+    let dir = tempdir();
+    let archive = dir.path().join("bad.mdz");
+    std::fs::write(&archive, &bytes).expect("write archive");
+    let target = dir.path().join("out");
+
+    let report = unpack_file(&archive, &target).expect("the archive opens");
+    assert!(!report.ok(), "CRC mismatch must be reported");
+    assert!(
+        report.errors.iter().any(|d| d.code == "E507"),
+        "expected E507, got {:?}",
+        report.errors
+    );
+    assert!(!target.exists(), "target must not be created");
+
+    let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+        .expect("read parent")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.contains(".unpack-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "temporary files remain: {leftovers:?}"
     );
 }

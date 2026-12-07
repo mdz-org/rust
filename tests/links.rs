@@ -138,12 +138,24 @@ fn self_fragment_and_query_links_are_ignored() {
 #[test]
 fn external_links_are_ignored() {
     let report = checked(
-        "[w](https://example.com/x) [m](mailto:a@b.c) [p](//example.com/y)",
+        "[w](https://example.com/x) [m](mailto:a@b.c)",
         r#"{"path":"doc.md"}"#,
         "",
         &[],
     );
     assert_codes(&report, &[]);
+}
+
+#[test]
+fn protocol_relative_destination_is_root_absolute() {
+    // No scheme, but it starts with `/`, so it is a root-absolute path.
+    let report = checked(
+        "[a](//foo) [b](//example.com/y)",
+        r#"{"path":"doc.md"}"#,
+        "",
+        &[],
+    );
+    assert_codes(&report, &["E402", "E402"]);
 }
 
 #[test]

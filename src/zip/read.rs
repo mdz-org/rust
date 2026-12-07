@@ -41,6 +41,13 @@ const VERSION_NEEDED: u16 = 20;
 const METHOD_STORE: u16 = 0;
 const METHOD_DEFLATE: u16 = 8;
 
+/// Upper bound on the total uncompressed size a single archive may declare.
+///
+/// This is an implementation limit of the reference reader, chosen so a crafted
+/// archive cannot make extraction allocate an unbounded amount of memory.
+/// Other implementations MAY choose a different limit.
+pub const MAX_TOTAL_UNCOMPRESSED: u64 = 512 * 1024 * 1024;
+
 /// A parsed ZIP archive.
 #[derive(Debug, Clone)]
 pub struct Archive {
@@ -74,11 +81,38 @@ pub struct ArchiveEntry {
     /// Entry comment, verbatim.
     pub comment: Vec<u8>,
     /// Compressed data, verbatim.
+    ///
+    /// Retained so `read_entry` can decompress without re-parsing. Memory stays
+    /// bounded because the readable checks reject overlapping data ranges
+    /// (`E508`): every archive byte belongs to at most one entry, and the
+    /// aggregate declared uncompressed size is capped (`E509`).
     pub compressed: Vec<u8>,
+    /// Compressed size declared by the central directory.
+    pub compressed_size: u32,
     /// Uncompressed size declared by the central directory.
     pub uncompressed_size: u32,
     /// CRC-32 declared by the central directory.
     pub crc32: u32,
+    /// Version needed to extract, from the local file header.
+    pub local_version_needed: u16,
+    /// General-purpose flags, from the local file header.
+    pub local_flags: u16,
+    /// Compression method, from the local file header.
+    pub local_method: u16,
+    /// DOS modification time, from the local file header.
+    pub local_dos_time: u16,
+    /// DOS modification date, from the local file header.
+    pub local_dos_date: u16,
+    /// CRC-32, from the local file header.
+    pub local_crc32: u32,
+    /// Compressed size, from the local file header.
+    pub local_compressed_size: u32,
+    /// Uncompressed size, from the local file header.
+    pub local_uncompressed_size: u32,
+    /// Offset of this entry's compressed data in the archive.
+    pub data_start: usize,
+    /// End offset (exclusive) of this entry's compressed data.
+    pub data_end: usize,
 }
 
 impl Archive {
@@ -155,7 +189,7 @@ impl Archive {
 
 /// Parse a ZIP archive and apply the readable safety checks.
 ///
-/// Returns every readable-level diagnostic (`E500`–`E506`) in a [`Report`] when
+/// Returns every readable-level diagnostic (`E500`–`E509`) in a [`Report`] when
 /// the archive is malformed or unsafe. A zip64 archive is rejected with `E503`.
 pub fn open(bytes: &[u8]) -> Result<Archive, Report> {
     let archive = match parse(bytes) {
@@ -174,7 +208,7 @@ pub fn open(bytes: &[u8]) -> Result<Archive, Report> {
     }
 }
 
-/// Compare an archive against the canonical producer rules (`E510`–`E520`).
+/// Compare an archive against the canonical producer rules (`E510`–`E522`).
 pub fn check_canonical(archive: &Archive) -> Report {
     let mut errors = Vec::new();
 
@@ -237,6 +271,9 @@ pub fn check_canonical(archive: &Archive) -> Report {
                 "data descriptor is not allowed",
             ));
         }
+        // E511 owns the "mdz.json must be STORED" rule; mdz.json is excluded
+        // here so a non-STORED manifest is reported once (E511), not twice
+        // (E511 plus E515).
         if entry.name != "mdz.json" && entry.method != method_code(method_for(&entry.name)) {
             errors.push(Diagnostic::new(
                 "E515",
@@ -272,6 +309,31 @@ pub fn check_canonical(archive: &Archive) -> Report {
                 "UTF-8 flag is not set",
             ));
         }
+        if entry.flags != FLAG_UTF8 {
+            errors.push(Diagnostic::new(
+                "E521",
+                path.clone(),
+                format!(
+                    "general purpose flags {:04x} are not exactly 0x0800",
+                    entry.flags
+                ),
+            ));
+        }
+        if entry.local_version_needed != entry.version_needed
+            || entry.local_flags != entry.flags
+            || entry.local_method != entry.method
+            || entry.local_dos_time != entry.dos_time
+            || entry.local_dos_date != entry.dos_date
+            || entry.local_crc32 != entry.crc32
+            || entry.local_compressed_size != entry.compressed_size
+            || entry.local_uncompressed_size != entry.uncompressed_size
+        {
+            errors.push(Diagnostic::new(
+                "E522",
+                path.clone(),
+                "local file header fields do not match the central directory",
+            ));
+        }
     }
 
     Report {
@@ -285,6 +347,8 @@ pub fn check_canonical(archive: &Archive) -> Report {
 fn parse(bytes: &[u8]) -> Result<Archive, Diagnostic> {
     let eocd = find_eocd(bytes)?;
 
+    let disk_number = le16(bytes, eocd + 4).ok_or_else(|| unreadable("truncated EOCD"))?;
+    let cd_disk = le16(bytes, eocd + 6).ok_or_else(|| unreadable("truncated EOCD"))?;
     let entries_this_disk = le16(bytes, eocd + 8).ok_or_else(|| unreadable("truncated EOCD"))?;
     let total_entries = le16(bytes, eocd + 10).ok_or_else(|| unreadable("truncated EOCD"))?;
     let cd_size = le32(bytes, eocd + 12).ok_or_else(|| unreadable("truncated EOCD"))?;
@@ -296,6 +360,17 @@ fn parse(bytes: &[u8]) -> Result<Archive, Diagnostic> {
         || cd_offset == u32::MAX
     {
         return Err(zip64());
+    }
+
+    // v0.1 supports only single-file ZIPs: no volume numbers and one disk's
+    // worth of entries.
+    if disk_number != 0 || cd_disk != 0 {
+        return Err(unreadable("multi-disk archives are not supported"));
+    }
+    if entries_this_disk != total_entries {
+        return Err(unreadable(
+            "entry count on this disk differs from the total entry count",
+        ));
     }
 
     // A zip64 end-of-central-directory locator sits immediately before the EOCD.
@@ -362,7 +437,8 @@ fn parse(bytes: &[u8]) -> Result<Archive, Diagnostic> {
         let entry_comment = slice(bytes, entry_comment_start, entry_comment_len)?.to_vec();
         let next = checked_add(entry_comment_start, entry_comment_len)?;
 
-        let compressed = local_compressed(bytes, local_offset as usize, compressed_size as usize)?;
+        let local = local_header(bytes, local_offset as usize, compressed_size as usize)?;
+        let compressed = slice(bytes, local.data_start, compressed_size as usize)?.to_vec();
 
         entries.push(ArchiveEntry {
             name,
@@ -376,8 +452,19 @@ fn parse(bytes: &[u8]) -> Result<Archive, Diagnostic> {
             extra: extra.to_vec(),
             comment: entry_comment,
             compressed,
+            compressed_size,
             uncompressed_size,
             crc32,
+            local_version_needed: local.version_needed,
+            local_flags: local.flags,
+            local_method: local.method,
+            local_dos_time: local.dos_time,
+            local_dos_date: local.dos_date,
+            local_crc32: local.crc32,
+            local_compressed_size: local.compressed_size,
+            local_uncompressed_size: local.uncompressed_size,
+            data_start: local.data_start,
+            data_end: local.data_end,
         });
 
         cursor = next;
@@ -392,16 +479,39 @@ fn parse(bytes: &[u8]) -> Result<Archive, Diagnostic> {
     Ok(Archive { comment, entries })
 }
 
-/// Locate an entry's compressed bytes through its local file header.
-fn local_compressed(
+/// Header fields located in an entry's local file header.
+struct LocalHeader {
+    version_needed: u16,
+    flags: u16,
+    method: u16,
+    dos_time: u16,
+    dos_date: u16,
+    crc32: u32,
+    compressed_size: u32,
+    uncompressed_size: u32,
+    data_start: usize,
+    data_end: usize,
+}
+
+/// Locate an entry's compressed bytes and read its local file header.
+fn local_header(
     bytes: &[u8],
     local_start: usize,
     compressed_size: usize,
-) -> Result<Vec<u8>, Diagnostic> {
+) -> Result<LocalHeader, Diagnostic> {
     let header = slice(bytes, local_start, LOCAL_LEN)?;
     if le32(header, 0) != Some(LOCAL_SIGNATURE) {
         return Err(unreadable("bad local file header signature"));
     }
+
+    let version_needed = le16(header, 4).unwrap_or(0);
+    let flags = le16(header, 6).unwrap_or(0);
+    let method = le16(header, 8).unwrap_or(0);
+    let dos_time = le16(header, 10).unwrap_or(0);
+    let dos_date = le16(header, 12).unwrap_or(0);
+    let crc32 = le32(header, 14).unwrap_or(0);
+    let local_compressed_size = le32(header, 18).unwrap_or(0);
+    let uncompressed_size = le32(header, 22).unwrap_or(0);
 
     let name_len = le16(header, 26).unwrap_or(0) as usize;
     let extra_len = le16(header, 28).unwrap_or(0) as usize;
@@ -413,13 +523,43 @@ fn local_compressed(
     }
 
     let data_start = checked_add(extra_start, extra_len)?;
-    slice(bytes, data_start, compressed_size).map(|data| data.to_vec())
+    let data_end = checked_add(data_start, compressed_size)?;
+    // Validate that the whole data range is in bounds.
+    slice(bytes, data_start, compressed_size)?;
+
+    Ok(LocalHeader {
+        version_needed,
+        flags,
+        method,
+        dos_time,
+        dos_date,
+        crc32,
+        compressed_size: local_compressed_size,
+        uncompressed_size,
+        data_start,
+        data_end,
+    })
 }
 
 /// The readable-level safety checks that run after a successful parse.
 fn readable_errors(archive: &Archive) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     let mut seen: HashSet<&str> = HashSet::new();
+
+    // A crafted archive could declare an enormous total decompressed size while
+    // staying small on disk; cap the aggregate so extraction stays bounded.
+    let declared: u64 = archive.entries.iter().fold(0_u64, |total, entry| {
+        total.saturating_add(u64::from(entry.uncompressed_size))
+    });
+    if declared > MAX_TOTAL_UNCOMPRESSED {
+        errors.push(Diagnostic::new(
+            "E509",
+            None,
+            format!(
+                "declared uncompressed size {declared} exceeds the implementation limit of {MAX_TOTAL_UNCOMPRESSED} bytes"
+            ),
+        ));
+    }
 
     for entry in &archive.entries {
         if entry.method != METHOD_STORE && entry.method != METHOD_DEFLATE {
@@ -456,6 +596,26 @@ fn readable_errors(archive: &Archive) -> Vec<Diagnostic> {
                 "E506",
                 Some(entry.name.clone()),
                 "entry is a symlink or non-regular file",
+            ));
+        }
+    }
+
+    // Two entries sharing (or overlapping) one local data range would make the
+    // reader retain the same bytes twice and could be used to amplify memory.
+    let mut ranges: Vec<(usize, usize, &str)> = archive
+        .entries
+        .iter()
+        .map(|entry| (entry.data_start, entry.data_end, entry.name.as_str()))
+        .collect();
+    ranges.sort_by_key(|(start, end, _)| (*start, *end));
+    for pair in ranges.windows(2) {
+        let (_, previous_end, _) = pair[0];
+        let (next_start, next_end, next_name) = pair[1];
+        if next_start < next_end && next_start < previous_end {
+            errors.push(Diagnostic::new(
+                "E508",
+                Some(next_name.to_string()),
+                format!("entry `{next_name}` shares compressed data with another entry"),
             ));
         }
     }

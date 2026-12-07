@@ -78,8 +78,6 @@ pub struct CheckArgs {
 }
 
 /// Execute the requested command.
-///
-/// Commands not yet implemented report that fact and exit with the usage code.
 pub fn run(cli: Cli) -> ExitCode {
     match cli.command {
         Command::Pack(args) => run_pack(args),
@@ -89,23 +87,41 @@ pub fn run(cli: Cli) -> ExitCode {
 }
 
 fn run_pack(args: PackArgs) -> ExitCode {
-    let out = args.output.unwrap_or_else(|| default_output(&args.dir));
+    let out = match args.output {
+        Some(out) => out,
+        None => match default_output(&args.dir) {
+            Ok(out) => out,
+            Err(message) => return usage_error(args.json, &message),
+        },
+    };
 
-    match pack::pack_to(&args.dir, &out, args.seal) {
+    let (root, out) = match pack::resolve_pack_paths(&args.dir, &out) {
+        Ok(paths) => paths,
+        Err(pack::PathError::Usage(message)) => return usage_error(args.json, &message),
+        Err(pack::PathError::Io(message)) => return io_error(args.json, &message),
+    };
+
+    match pack::pack_to(&root, &out, args.seal) {
         Ok(report) => {
             if args.json {
                 println!("{}", to_json(&report));
             }
             ExitCode::SUCCESS
         }
+        Err(report) if is_io_error(&report) => {
+            print_human(&report);
+            if args.json {
+                println!("{}", empty_json());
+            }
+            ExitCode::from(3)
+        }
         Err(report) => {
-            let code: u8 = if is_io_error(&report) { 3 } else { 1 };
             if args.json {
                 println!("{}", to_json(&report));
             } else {
                 print_human(&report);
             }
-            ExitCode::from(code)
+            ExitCode::from(1)
         }
     }
 }
@@ -119,10 +135,7 @@ fn run_check(args: CheckArgs) -> ExitCode {
 
     let report = match validate::validate_target(&args.path, &opts) {
         Ok(report) => report,
-        Err(message) => {
-            eprintln!("{message}");
-            return ExitCode::from(3);
-        }
+        Err(message) => return io_error(args.json, &message),
     };
 
     if args.json {
@@ -154,20 +167,37 @@ fn run_unpack(args: UnpackArgs) -> ExitCode {
             }
             ExitCode::from(code)
         }
-        Err(message) => {
-            eprintln!("{message}");
-            ExitCode::from(3)
-        }
+        Err(message) => io_error(args.json, &message),
     }
 }
 
-/// Default output path: `<directory-file-name>.mdz` in the current directory.
-fn default_output(dir: &Path) -> PathBuf {
-    let name = dir
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "package".to_string());
-    PathBuf::from(format!("{name}.mdz"))
+/// Default output path.
+///
+/// For a normal directory path, `<directory-name>.mdz` in the current
+/// directory. For `.`, `..`, or another path without a final normal component,
+/// the input directory is resolved and the archive is placed beside it as
+/// `<input-name>.mdz`, so the archive never lands inside the input directory.
+/// Returns an error when no name can be derived.
+fn default_output(dir: &Path) -> Result<PathBuf, String> {
+    if let Some(name) = dir.file_name() {
+        return Ok(PathBuf::from(format!("{}.mdz", name.to_string_lossy())));
+    }
+
+    let cwd = std::env::current_dir()
+        .map_err(|err| format!("cannot determine the current directory: {err}"))?;
+    let root = dir
+        .canonicalize()
+        .map_err(|err| format!("cannot resolve `{}`: {err}", dir.display()))?;
+    let name = if root == cwd {
+        cwd.file_name()
+    } else {
+        root.file_name()
+    }
+    .ok_or_else(|| format!("cannot derive an output name for `{}`", dir.display()))?;
+    let parent = root
+        .parent()
+        .ok_or_else(|| format!("cannot derive an output directory for `{}`", dir.display()))?;
+    Ok(parent.join(format!("{}.mdz", name.to_string_lossy())))
 }
 
 /// Default extraction target: the archive file stem in the current directory.
@@ -184,6 +214,38 @@ fn is_io_error(report: &Report) -> bool {
         .errors
         .iter()
         .any(|diagnostic| diagnostic.code == "E206")
+}
+
+/// Report a usage error: message on stderr, exit code 2.
+fn usage_error(json: bool, message: &str) -> ExitCode {
+    eprintln!("{message}");
+    if json {
+        println!("{}", empty_json());
+    }
+    ExitCode::from(2)
+}
+
+/// Report an I/O error: message on stderr, exit code 3.
+///
+/// With `--json`, the standard envelope is still printed to stdout, but with
+/// empty `errors` and `warnings` because the failure happened before or outside
+/// validation.
+fn io_error(json: bool, message: &str) -> ExitCode {
+    eprintln!("{message}");
+    if json {
+        println!("{}", empty_json());
+    }
+    ExitCode::from(3)
+}
+
+fn empty_json() -> String {
+    json!({
+        "ok": false,
+        "specVersion": "0.1",
+        "errors": [],
+        "warnings": [],
+    })
+    .to_string()
 }
 
 fn print_human(report: &Report) {

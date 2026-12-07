@@ -216,6 +216,7 @@ fn skip_seal_check_suppresses_e601_but_not_e602_or_e600() {
         ]
         .into_iter()
         .collect(),
+        diagnostics: Vec::new(),
     };
 
     let report = validate(
@@ -267,7 +268,8 @@ fn non_utf8_filename_is_e204() {
 fn cli_pack_writes_output_and_exits_zero() {
     let dir = tempdir();
     write_tree(dir.path());
-    let out = dir.path().join("out.mdz");
+    let out_dir = tempdir();
+    let out = out_dir.path().join("out.mdz");
 
     cli()
         .arg("pack")
@@ -291,7 +293,8 @@ fn cli_invalid_dir_exits_one_without_writing() {
         "mdz.json",
         br#"{"specVersion":"0.1","entry":"doc.md","documents":[{"path":"doc.md"}],"assets":[]}"#,
     );
-    let out = dir.path().join("out.mdz");
+    let out_dir = tempdir();
+    let out = out_dir.path().join("out.mdz");
 
     cli()
         .arg("pack")
@@ -327,7 +330,8 @@ fn cli_json_output_parses_and_reports_failure() {
         "mdz.json",
         br#"{"specVersion":"0.1","entry":"doc.md","documents":[{"path":"doc.md"}],"assets":[]}"#,
     );
-    let out = dir.path().join("out.mdz");
+    let out_dir = tempdir();
+    let out = out_dir.path().join("out.mdz");
 
     let output = cli()
         .arg("pack")
@@ -351,7 +355,8 @@ fn cli_json_output_parses_and_reports_failure() {
 fn cli_json_output_reports_success() {
     let dir = tempdir();
     write_tree(dir.path());
-    let out = dir.path().join("out.mdz");
+    let out_dir = tempdir();
+    let out = out_dir.path().join("out.mdz");
 
     let output = cli()
         .arg("pack")
@@ -365,4 +370,161 @@ fn cli_json_output_reports_success() {
     assert!(output.status.success());
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout is JSON");
     assert_eq!(value["ok"], serde_json::Value::Bool(true));
+}
+
+/// Every regular file under `root`, as sorted package-relative paths.
+fn source_files(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("read dir") {
+            let entry = entry.expect("entry");
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if entry.file_type().expect("file type").is_dir() {
+                walk(&entry.path(), &rel, out);
+            } else {
+                out.push(rel);
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    walk(root, "", &mut files);
+    files.sort();
+    files
+}
+
+#[test]
+fn cli_pack_dot_names_the_archive_after_the_directory() {
+    let dir = tempdir();
+    write_tree(dir.path());
+
+    let name = dir
+        .path()
+        .file_name()
+        .expect("temp dir has a name")
+        .to_string_lossy()
+        .into_owned();
+    let out = dir
+        .path()
+        .parent()
+        .expect("temp dir has a parent")
+        .join(format!("{name}.mdz"));
+    let _ = std::fs::remove_file(&out);
+
+    let before = source_files(dir.path());
+    let manifest_before = std::fs::read(dir.path().join("mdz.json")).expect("read manifest");
+
+    // Twice: the archive is written beside the input, so the second run sees
+    // exactly the same source tree as the first.
+    for _ in 0..2 {
+        cli()
+            .current_dir(dir.path())
+            .arg("pack")
+            .arg(".")
+            .assert()
+            .success();
+    }
+
+    assert!(
+        out.exists(),
+        "archive is written next to the input directory"
+    );
+    let bytes = std::fs::read(&out).expect("read archive");
+    read::open(&bytes).expect("archive opens");
+
+    assert_eq!(
+        std::fs::read(dir.path().join("mdz.json")).expect("read manifest"),
+        manifest_before
+    );
+    assert_eq!(
+        source_files(dir.path()),
+        before,
+        "pack must not add files to the source tree"
+    );
+
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn cli_pack_rejects_output_inside_input() {
+    let dir = tempdir();
+    write_tree(dir.path());
+    let manifest = dir.path().join("mdz.json");
+    let before = std::fs::read(&manifest).expect("read manifest");
+
+    cli()
+        .arg("pack")
+        .arg(dir.path())
+        .arg("-o")
+        .arg(&manifest)
+        .assert()
+        .code(2);
+
+    assert_eq!(
+        std::fs::read(&manifest).expect("read manifest"),
+        before,
+        "the manifest must not be modified"
+    );
+
+    let inside = dir.path().join("out.mdz");
+    cli()
+        .arg("pack")
+        .arg(dir.path())
+        .arg("-o")
+        .arg(&inside)
+        .assert()
+        .code(2);
+    assert!(!inside.exists());
+
+    // The JSON envelope is still emitted for a usage error.
+    let output = cli()
+        .arg("pack")
+        .arg(dir.path())
+        .arg("-o")
+        .arg(&inside)
+        .arg("--json")
+        .output()
+        .expect("run mdz");
+    assert_eq!(output.status.code(), Some(2));
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout is JSON");
+    assert_eq!(value["ok"], serde_json::Value::Bool(false));
+    assert_eq!(value["errors"], serde_json::json!([]));
+    assert_eq!(value["warnings"], serde_json::json!([]));
+}
+
+#[test]
+fn cli_pack_seal_writes_hashes_into_the_archive() {
+    let dir = tempdir();
+    write_tree(dir.path());
+    let out_dir = tempdir();
+    let out = out_dir.path().join("sealed.mdz");
+
+    cli()
+        .arg("pack")
+        .arg(dir.path())
+        .arg("-o")
+        .arg(&out)
+        .arg("--seal")
+        .assert()
+        .success();
+
+    let bytes = std::fs::read(&out).expect("read archive");
+    let archive = read::open(&bytes).expect("archive opens");
+    let manifest = archive.read_entry("mdz.json").expect("read manifest");
+    let value: serde_json::Value = serde_json::from_slice(&manifest).expect("valid JSON");
+
+    assert_eq!(
+        value["documents"][0]["sha256"],
+        serde_json::Value::String(sha256_hex(DOCUMENT))
+    );
+
+    // The source manifest is untouched.
+    assert_eq!(
+        std::fs::read(dir.path().join("mdz.json")).expect("read source"),
+        MANIFEST
+    );
 }

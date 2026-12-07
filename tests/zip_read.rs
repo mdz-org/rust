@@ -146,6 +146,16 @@ fn zip64_archive_is_rejected() {
     assert_has(&fixture_errors("zip64.zip"), "E503");
 }
 
+#[test]
+fn overlapping_local_data_ranges_are_rejected() {
+    assert_has(&fixture_errors("overlap.zip"), "E508");
+}
+
+#[test]
+fn excessive_total_uncompressed_size_is_rejected() {
+    assert_has(&fixture_errors("huge-declared.zip"), "E509");
+}
+
 // ---------------------------------------------------------------------------
 // Canonical codes, exercised through a synthetic archive so every rule is
 // reachable without a dedicated fixture.
@@ -164,8 +174,19 @@ fn canonical_entry(name: &str, method: u16) -> ArchiveEntry {
         extra: Vec::new(),
         comment: Vec::new(),
         compressed: Vec::new(),
+        compressed_size: 0,
         uncompressed_size: 0,
         crc32: 0,
+        local_version_needed: 20,
+        local_flags: 0x0800,
+        local_method: method,
+        local_dos_time: 0,
+        local_dos_date: 0x0021,
+        local_crc32: 0,
+        local_compressed_size: 0,
+        local_uncompressed_size: 0,
+        data_start: 0,
+        data_end: 0,
     }
 }
 
@@ -256,6 +277,52 @@ fn e519_version_needed_is_wrong() {
 #[test]
 fn e520_utf8_flag_is_missing() {
     assert_has(&canonical_with(|a| a.entries[1].flags &= !0x0800), "E520");
+}
+
+#[test]
+fn e521_flags_are_not_exactly_the_utf8_bit() {
+    assert_has(&canonical_with(|a| a.entries[1].flags = 0x0802), "E521");
+}
+
+#[test]
+fn e522_local_header_differs_from_central() {
+    assert_has(&canonical_with(|a| a.entries[1].local_crc32 = 1), "E522");
+    assert_has(
+        &canonical_with(|a| a.entries[1].local_version_needed = 45),
+        "E522",
+    );
+    assert_has(
+        &canonical_with(|a| a.entries[1].local_compressed_size = 7),
+        "E522",
+    );
+}
+
+#[test]
+fn local_header_fields_are_retained_and_compared() {
+    let mut bytes = build(&[entry("doc.md", b"hello", Method::Store)]);
+    bytes[4..6].copy_from_slice(&45_u16.to_le_bytes()); // local version needed
+
+    let archive = open(&bytes).expect("open succeeds");
+    assert_eq!(archive.entries[0].local_version_needed, 45);
+    assert_eq!(archive.entries[0].version_needed, 20);
+    assert_has(&check_canonical(&archive), "E522");
+}
+
+#[test]
+fn e500_nonzero_disk_number() {
+    let mut bytes = canonical_bytes();
+    let eocd = eocd_offset(&bytes);
+    bytes[eocd + 4..eocd + 6].copy_from_slice(&1_u16.to_le_bytes());
+    assert_has(&open(&bytes).expect_err("multi-disk"), "E500");
+}
+
+#[test]
+fn e500_entry_count_mismatch() {
+    let mut bytes = canonical_bytes();
+    let eocd = eocd_offset(&bytes);
+    let total = u16::from_le_bytes(bytes[eocd + 10..eocd + 12].try_into().unwrap());
+    bytes[eocd + 8..eocd + 10].copy_from_slice(&(total - 1).to_le_bytes());
+    assert_has(&open(&bytes).expect_err("count mismatch"), "E500");
 }
 
 // ---------------------------------------------------------------------------

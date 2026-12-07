@@ -1,9 +1,11 @@
 //! Loading directory packages.
 //!
 //! A package is a directory containing `mdz.json` at its root plus every file
-//! that manifest lists. Loading is all-or-nothing: any structural problem
-//! (missing manifest, unreadable file, symlink, special file, or a file name
-//! that is not UTF-8) returns the diagnostics instead of a package.
+//! that manifest lists. Non-fatal structural problems (a file name that is not
+//! UTF-8, a symlink or special file, an unreadable file or subdirectory) are
+//! recorded in [`Package::diagnostics`] so validation can aggregate them with
+//! the rest of its checks. Loading itself fails only when the manifest is
+//! missing or unreadable, or when the package root cannot be walked.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -20,49 +22,62 @@ pub struct Package {
     pub manifest_bytes: Vec<u8>,
     /// Package files keyed by package-relative path. Excludes `mdz.json`.
     pub files: BTreeMap<String, Vec<u8>>,
+    /// Non-fatal diagnostics collected while walking the directory.
+    ///
+    /// [`crate::validate::validate`] folds these into its report so a single run
+    /// reports both loading problems and validation problems. Packages built
+    /// from an archive leave this empty.
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// Load every file under `root` and parse its manifest.
 ///
-/// Returns a [`Report`] with `E100` when the manifest is missing, `E204` for a
-/// file name that is not UTF-8, `E205` for a symlink or non-regular file, and
-/// `E206` for an unreadable file or directory. Manifest read/parse failures are
-/// returned before any other diagnostics.
+/// Returns a [`Report`] with `E100` when the manifest is missing and `E206` when
+/// the root or the manifest cannot be read; those failures are fatal because no
+/// package can be built. Other walk problems (`E204` non-UTF-8 name, `E205`
+/// symlink or non-regular file, `E206` unreadable file or subdirectory) are
+/// stored in [`Package::diagnostics`] and returned with an `Ok` package.
 pub fn load_dir(root: &Path) -> Result<Package, Report> {
     let mut walk = Walk::default();
     walk.walk(root, "");
 
-    let mut report = Report {
-        errors: walk.errors,
-        warnings: Vec::new(),
-    };
+    if walk.root_unreadable {
+        let mut report = Report {
+            errors: walk.errors,
+            warnings: Vec::new(),
+        };
+        report.sort();
+        return Err(report);
+    }
 
     let Some(manifest_bytes) = walk.manifest_bytes else {
         if !walk.saw_manifest {
-            report.errors.push(Diagnostic::new(
+            walk.errors.push(Diagnostic::new(
                 "E100",
                 Some("mdz.json".to_string()),
                 "package has no mdz.json",
             ));
         }
+        let mut report = Report {
+            errors: walk.errors,
+            warnings: Vec::new(),
+        };
         report.sort();
         return Err(report);
     };
 
     match manifest::parse(&manifest_bytes) {
-        Ok(manifest) => {
-            if report.errors.is_empty() {
-                Ok(Package {
-                    manifest,
-                    manifest_bytes,
-                    files: walk.files,
-                })
-            } else {
-                report.sort();
-                Err(report)
-            }
-        }
+        Ok(manifest) => Ok(Package {
+            manifest,
+            manifest_bytes,
+            files: walk.files,
+            diagnostics: walk.errors,
+        }),
         Err(diagnostic) => {
+            let mut report = Report {
+                errors: walk.errors,
+                warnings: Vec::new(),
+            };
             report.errors.push(diagnostic);
             report.sort();
             Err(report)
@@ -74,6 +89,7 @@ pub fn load_dir(root: &Path) -> Result<Package, Report> {
 struct Walk {
     manifest_bytes: Option<Vec<u8>>,
     saw_manifest: bool,
+    root_unreadable: bool,
     files: BTreeMap<String, Vec<u8>>,
     errors: Vec<Diagnostic>,
 }
@@ -83,6 +99,9 @@ impl Walk {
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(err) => {
+                if prefix.is_empty() {
+                    self.root_unreadable = true;
+                }
                 self.errors.push(Diagnostic::new(
                     "E206",
                     directory_path(prefix),

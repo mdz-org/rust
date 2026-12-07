@@ -24,6 +24,17 @@ pub fn unpack_file(archive_path: &Path, target: &Path) -> Result<Report, String>
         return Err(format!("target `{}` already exists", target.display()));
     }
 
+    // Refuse a FIFO or device before reading: it could block forever or supply
+    // unbounded input.
+    let metadata = fs::metadata(archive_path)
+        .map_err(|err| format!("cannot read `{}`: {err}", archive_path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "`{}` is not a regular file",
+            archive_path.display()
+        ));
+    }
+
     let bytes = fs::read(archive_path)
         .map_err(|err| format!("cannot read `{}`: {err}", archive_path.display()))?;
 

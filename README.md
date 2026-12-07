@@ -58,6 +58,15 @@ mdz pack my-package --output my-package.mdz
 mdz pack my-package --seal          # recompute sha256 seals into the archive
 ```
 
+The output archive must lie outside the input directory: `mdz pack` rejects an
+output path equal to or inside the input directory with exit code 2. Without
+`--output`, the archive is written to the current directory as
+`<directory-name>.mdz`; for `.` or `..` it is written beside the resolved input
+directory and named after it. Packing never adds files to the source tree.
+
+A v0.1 package has at most 65,534 entries, manifest included. Larger inputs
+would need zip64, which v0.1 rejects.
+
 ### Check
 
 ```sh

@@ -144,3 +144,39 @@ fn schema_accepts_valid_and_rejects_empty() {
     assert!(validator.is_valid(&serde_json::from_str::<serde_json::Value>(VALID).unwrap()));
     assert!(!validator.is_valid(&serde_json::json!({})));
 }
+
+#[test]
+fn rejects_empty_documents() {
+    let bad = VALID.replace(
+        "\"documents\": [{\"path\": \"doc.md\", \"order\": 1}]",
+        "\"documents\": []",
+    );
+    assert_eq!(manifest::parse(bad.as_bytes()).err().unwrap().code, "E103");
+}
+
+#[test]
+fn rejects_invalid_sha256_pattern() {
+    let bad = VALID.replace(
+        "\"mediaType\": \"image/png\"",
+        "\"mediaType\": \"image/png\", \"sha256\": \"zz\"",
+    );
+    assert_eq!(manifest::parse(bad.as_bytes()).err().unwrap().code, "E103");
+}
+
+#[test]
+fn rejects_null_presentation() {
+    let bad = r#"{"specVersion":"0.1","entry":"doc.md","documents":[{"path":"doc.md"}],"assets":[],"presentation":null}"#;
+    assert_eq!(manifest::parse(bad.as_bytes()).err().unwrap().code, "E103");
+}
+
+#[test]
+fn rejects_non_integer_order() {
+    let bad = VALID.replace("\"order\": 1", "\"order\": 1.0");
+    assert_eq!(manifest::parse(bad.as_bytes()).err().unwrap().code, "E103");
+}
+
+#[test]
+fn rejects_spec_version_major_overflow() {
+    let bad = VALID.replace("\"0.1\"", "\"4294967296.0\"");
+    assert_eq!(manifest::parse(bad.as_bytes()).err().unwrap().code, "E104");
+}

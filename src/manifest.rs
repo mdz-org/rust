@@ -3,9 +3,22 @@
 //! The manifest field names and semantics are defined by the MDZ specification
 //! (design doc §7.3) and mirrored by `schema/mdz.schema.json`.
 
+use std::sync::OnceLock;
+
 use serde::Deserialize;
 
 use crate::error::Diagnostic;
+
+const SCHEMA_JSON: &str = include_str!("../schema/mdz.schema.json");
+
+fn schema() -> &'static jsonschema::JSONSchema {
+    static SCHEMA: OnceLock<jsonschema::JSONSchema> = OnceLock::new();
+    SCHEMA.get_or_init(|| {
+        let value: serde_json::Value =
+            serde_json::from_str(SCHEMA_JSON).expect("bundled manifest schema is valid JSON");
+        jsonschema::JSONSchema::compile(&value).expect("bundled manifest schema compiles")
+    })
+}
 
 /// Package manifest.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -63,7 +76,7 @@ pub struct Presentation {
 /// Parse manifest bytes.
 ///
 /// Rejects a leading BOM or invalid UTF-8 with `E101`, JSON syntax errors with
-/// `E102`, shape/required/type errors with `E103`, and a well-formed
+/// `E102`, schema/shape/required/type errors with `E103`, and a schema-valid
 /// `specVersion` whose major is not `0` with `E104`.
 pub fn parse(bytes: &[u8]) -> Result<Manifest, Diagnostic> {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
@@ -81,21 +94,28 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest, Diagnostic> {
     let value: serde_json::Value = serde_json::from_str(text)
         .map_err(|err| Diagnostic::new("E102", None, format!("invalid JSON: {err}")))?;
 
+    if let Err(mut errors) = schema().validate(&value) {
+        let message = errors
+            .next()
+            .map(|err| err.to_string())
+            .unwrap_or_else(|| "manifest does not match the schema".to_string());
+        return Err(Diagnostic::new("E103", None, message));
+    }
+
     let manifest: Manifest = serde_json::from_value(value)
         .map_err(|err| Diagnostic::new("E103", None, format!("invalid manifest: {err}")))?;
 
-    match major(&manifest.spec_version) {
-        Some(0) => Ok(manifest),
-        Some(found) => Err(Diagnostic::new(
+    // Schema validation guarantees `major.minor` digits, so classify by the
+    // digit string rather than parsing to an integer (which could overflow).
+    let major_digits = manifest.spec_version.split('.').next().unwrap_or_default();
+    if major_digits.trim_start_matches('0').is_empty() {
+        Ok(manifest)
+    } else {
+        Err(Diagnostic::new(
             "E104",
             Some("specVersion".to_string()),
-            format!("unsupported specVersion major {found}; expected 0"),
-        )),
-        None => Err(Diagnostic::new(
-            "E103",
-            Some("specVersion".to_string()),
-            format!("specVersion {:?} is not major.minor", manifest.spec_version),
-        )),
+            format!("unsupported specVersion major {major_digits}; expected 0"),
+        ))
     }
 }
 

@@ -87,7 +87,9 @@ set `MDZ_SPEC_DIR` to that checkout, for example:
 
 `MDZ_SPEC_DIR` defaults to the crate root, which only has spec assets inside
 the monorepo; without it, tests that read the corpus fail in the split rust
-repository.
+repository. The workflow checked in from the monorepo does not yet contain this
+spec checkout, so the rust repository's first CI run after publishing will fail
+until this snippet replaces `.github/workflows/ci.yml`.
 
 ## 5. Tag the Rust implementation `v0.1.0`
 

@@ -50,14 +50,19 @@ pub const MAX_TOTAL_UNCOMPRESSED: u64 = 512 * 1024 * 1024;
 
 /// A parsed ZIP archive.
 #[derive(Debug, Clone)]
-pub struct Archive {
+pub struct Archive<'a> {
+    /// Input bytes the entries' data ranges refer to.
+    ///
+    /// The archive borrows its input so parsing never copies entry data; each
+    /// entry records its range and `read_entry` reads only the bytes it needs.
+    pub bytes: &'a [u8],
     /// Archive-level comment from the end-of-central-directory record.
     pub comment: Vec<u8>,
     /// Entries in central-directory order.
     pub entries: Vec<ArchiveEntry>,
 }
 
-/// One central-directory entry, with its compressed data already located.
+/// One central-directory entry, with its compressed data range located.
 #[derive(Debug, Clone)]
 pub struct ArchiveEntry {
     /// Entry name, decoded as UTF-8.
@@ -80,13 +85,6 @@ pub struct ArchiveEntry {
     pub extra: Vec<u8>,
     /// Entry comment, verbatim.
     pub comment: Vec<u8>,
-    /// Compressed data, verbatim.
-    ///
-    /// Retained so `read_entry` can decompress without re-parsing. Memory stays
-    /// bounded because the readable checks reject overlapping data ranges
-    /// (`E508`): every archive byte belongs to at most one entry, and the
-    /// aggregate declared uncompressed size is capped (`E509`).
-    pub compressed: Vec<u8>,
     /// Compressed size declared by the central directory.
     pub compressed_size: u32,
     /// Uncompressed size declared by the central directory.
@@ -115,7 +113,7 @@ pub struct ArchiveEntry {
     pub data_end: usize,
 }
 
-impl Archive {
+impl Archive<'_> {
     /// Decompress one entry and verify its declared size and CRC-32.
     ///
     /// Returns `E500` when the name is absent, `E501` for an unknown method, and
@@ -134,11 +132,22 @@ impl Archive {
                 )
             })?;
 
+        let compressed = self
+            .bytes
+            .get(entry.data_start..entry.data_end)
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    "E500",
+                    Some(entry.name.clone()),
+                    format!("entry `{}` data range is out of bounds", entry.name),
+                )
+            })?;
+
         let data = match entry.method {
-            METHOD_STORE => entry.compressed.clone(),
+            METHOD_STORE => compressed.to_vec(),
             METHOD_DEFLATE => {
                 // Bound the read so a crafted entry cannot expand without limit.
-                let decoder = DeflateDecoder::new(entry.compressed.as_slice());
+                let decoder = DeflateDecoder::new(compressed);
                 let mut limited = decoder.take(u64::from(entry.uncompressed_size) + 1);
                 let mut data = Vec::new();
                 limited.read_to_end(&mut data).map_err(|error| {
@@ -191,7 +200,7 @@ impl Archive {
 ///
 /// Returns every readable-level diagnostic (`E500`–`E509`) in a [`Report`] when
 /// the archive is malformed or unsafe. A zip64 archive is rejected with `E503`.
-pub fn open(bytes: &[u8]) -> Result<Archive, Report> {
+pub fn open(bytes: &[u8]) -> Result<Archive<'_>, Report> {
     let archive = match parse(bytes) {
         Ok(archive) => archive,
         Err(diagnostic) => return Err(report(diagnostic)),
@@ -209,7 +218,7 @@ pub fn open(bytes: &[u8]) -> Result<Archive, Report> {
 }
 
 /// Compare an archive against the canonical producer rules (`E510`–`E522`).
-pub fn check_canonical(archive: &Archive) -> Report {
+pub fn check_canonical(archive: &Archive<'_>) -> Report {
     let mut errors = Vec::new();
 
     if !archive.comment.is_empty() {
@@ -344,7 +353,7 @@ pub fn check_canonical(archive: &Archive) -> Report {
 
 /// Structural parse. Structural failures are fatal; safety checks run later so
 /// they can be aggregated across every entry.
-fn parse(bytes: &[u8]) -> Result<Archive, Diagnostic> {
+fn parse(bytes: &[u8]) -> Result<Archive<'_>, Diagnostic> {
     let eocd = find_eocd(bytes)?;
 
     let disk_number = le16(bytes, eocd + 4).ok_or_else(|| unreadable("truncated EOCD"))?;
@@ -438,7 +447,7 @@ fn parse(bytes: &[u8]) -> Result<Archive, Diagnostic> {
         let next = checked_add(entry_comment_start, entry_comment_len)?;
 
         let local = local_header(bytes, local_offset as usize, compressed_size as usize)?;
-        let compressed = slice(bytes, local.data_start, compressed_size as usize)?.to_vec();
+        slice(bytes, local.data_start, compressed_size as usize)?;
 
         entries.push(ArchiveEntry {
             name,
@@ -451,7 +460,6 @@ fn parse(bytes: &[u8]) -> Result<Archive, Diagnostic> {
             internal_attr,
             extra: extra.to_vec(),
             comment: entry_comment,
-            compressed,
             compressed_size,
             uncompressed_size,
             crc32,
@@ -476,7 +484,11 @@ fn parse(bytes: &[u8]) -> Result<Archive, Diagnostic> {
         ));
     }
 
-    Ok(Archive { comment, entries })
+    Ok(Archive {
+        bytes,
+        comment,
+        entries,
+    })
 }
 
 /// Header fields located in an entry's local file header.

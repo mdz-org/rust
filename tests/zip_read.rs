@@ -80,7 +80,8 @@ fn writer_output_round_trips() {
 
 #[test]
 fn writer_output_is_canonical() {
-    let archive = open(&canonical_bytes()).expect("writer output must open");
+    let bytes = canonical_bytes();
+    let archive = open(&bytes).expect("writer output must open");
     let report = check_canonical(&archive);
     assert!(report.ok(), "unexpected diagnostics: {:?}", report.errors);
     assert!(report.warnings.is_empty());
@@ -173,7 +174,6 @@ fn canonical_entry(name: &str, method: u16) -> ArchiveEntry {
         internal_attr: 0,
         extra: Vec::new(),
         comment: Vec::new(),
-        compressed: Vec::new(),
         compressed_size: 0,
         uncompressed_size: 0,
         crc32: 0,
@@ -190,8 +190,9 @@ fn canonical_entry(name: &str, method: u16) -> ArchiveEntry {
     }
 }
 
-fn canonical_archive() -> Archive {
+fn canonical_archive() -> Archive<'static> {
     Archive {
+        bytes: &[],
         comment: Vec::new(),
         entries: vec![
             canonical_entry("mdz.json", 0),

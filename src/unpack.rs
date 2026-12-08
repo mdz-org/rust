@@ -83,7 +83,7 @@ enum ExtractError {
 }
 
 /// Write every archive entry beneath `root`.
-fn extract(archive: &Archive, root: &Path) -> Result<(), ExtractError> {
+fn extract(archive: &Archive<'_>, root: &Path) -> Result<(), ExtractError> {
     for entry in &archive.entries {
         if let Err(code) = check_package_path(&entry.name) {
             return Err(ExtractError::Invalid(report(Diagnostic::new(

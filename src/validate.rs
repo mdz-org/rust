@@ -74,7 +74,7 @@ pub fn validate_target(path: &Path, opts: &Options) -> Result<Report, String> {
 }
 
 /// Validate an opened archive by reconstructing its package view.
-fn validate_archive(archive: &Archive, opts: &Options) -> Report {
+fn validate_archive(archive: &Archive<'_>, opts: &Options) -> Report {
     let mut report = Report::default();
 
     // An unreadable manifest short-circuits: no package can be built without it.
@@ -123,7 +123,7 @@ fn validate_archive(archive: &Archive, opts: &Options) -> Report {
 }
 
 /// Read the `mdz.json` entry, reporting `E100` when the archive has none.
-fn read_manifest(archive: &Archive, report: &mut Report) -> Option<Vec<u8>> {
+fn read_manifest(archive: &Archive<'_>, report: &mut Report) -> Option<Vec<u8>> {
     let present = archive.entries.iter().any(|entry| entry.name == "mdz.json");
     if !present {
         report.errors.push(Diagnostic::new(
